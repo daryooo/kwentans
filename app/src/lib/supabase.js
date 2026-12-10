@@ -83,6 +83,20 @@ export async function deletePrompt(id) {
   if (error) throw error
 }
 
+/** Host-only: list this session's stamps (RLS lets only the host read them all). */
+export async function listSessionStamps(sessionId) {
+  const { data, error } = await supabase
+    .from('stamps').select('*').eq('session_id', sessionId).order('created_at')
+  if (error) throw error
+  return data ?? []
+}
+
+/** Host approval toggle — flips pending stamps to approved and runs blackout check. */
+export async function setStampApproval(stampId, approve) {
+  const { error } = await supabase.rpc('set_stamp_approval', { p_stamp: stampId, p_approve: approve })
+  if (error) throw error
+}
+
 export async function getSessionByCode(room) {
   const { data, error } = await supabase
     .from('sessions').select('*').eq('room_code', room.toUpperCase()).maybeSingle()
