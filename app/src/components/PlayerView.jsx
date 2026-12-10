@@ -16,6 +16,7 @@ export default function PlayerView({ initialRoom }) {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState('')
+  const [pending, setPending] = useState(0)      // stamps awaiting host approval
 
   const promptIds = game?.card?.prompt_ids ?? []
   const myStamps = useMemo(() => {
@@ -24,6 +25,9 @@ export default function PlayerView({ initialRoom }) {
     return m
   }, [stamps])
   const approvedCount = Object.keys(myStamps).length
+  useEffect(() => {
+    setPending(stamps.filter((s) => !s.approved).length)
+  }, [stamps])
 
   // Load prompt texts once we have a card
   useEffect(() => {
@@ -46,6 +50,10 @@ export default function PlayerView({ initialRoom }) {
         { event: 'INSERT', schema: 'public', table: 'stamps',
           filter: `card_id=eq.${game.card.id}` },
         (p) => setStamps((prev) => [...prev, p.new]))
+      .on('postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'stamps',
+          filter: `card_id=eq.${game.card.id}` },
+        (p) => setStamps((prev) => prev.map((s) => (s.id === p.new.id ? p.new : s))))
       .on('postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'sessions',
           filter: `id=eq.${game.session.id}` },
@@ -80,7 +88,7 @@ export default function PlayerView({ initialRoom }) {
     try {
       await stampSquare(game.session.id, game.card.id, modal, codeInput)
       setModal(null); setCodeInput('')
-      flash(approvedCount + 1 >= 16 ? '🎉 BLACKOUT!' : 'Stamped! ✅')
+      flash(game.session.require_host_approval ? 'Sent to host for approval ⏳' : 'Stamped! ✅')
     } catch (e2) { setErr(friendlyError(e2)) }
     finally { setBusy(false) }
   }
@@ -118,13 +126,16 @@ export default function PlayerView({ initialRoom }) {
           <div className="your-code">{game.player.player_code}</div>
         </div>
         <div className="progress">
-          <span>{approvedCount}/16</span>
+          <span>{approvedCount}/16{pending > 0 ? ` · ${pending} pending ⏳` : ''}</span>
           <div className="bar"><i style={{ width: `${(approvedCount / 16) * 100}%` }} /></div>
         </div>
       </header>
 
       {state === 'waiting' && (
         <div className="notice">Waiting for the host to start the game…</div>
+      )}
+      {game.session.require_host_approval && state === 'playing' && (
+        <div className="notice small">Host approval is ON — stamps count once approved.</div>
       )}
       {state === 'done' && (
         <div className="notice win">Game finished! {approvedCount === 16 ? 'You got BLACKOUT 🎉' : `Final score: ${approvedCount}/16`}</div>

@@ -298,6 +298,34 @@ returns void language sql security definer as $$
   delete from public.prompts where id = p_id;
 $$;
 
+-- ---------- RPC: host approval toggle ----------
+create or replace function public.set_stamp_approval(p_stamp uuid, p_approve boolean)
+returns void language plpgsql security definer as $$
+declare
+  st public.stamps;
+begin
+  select * into st from public.stamps where id = p_stamp;
+  if st.id is null then raise exception 'NOT_FOUND'; end if;
+  if not exists (select 1 from public.sessions
+                 where id = st.session_id and host_id = auth.uid())
+  then raise exception 'NOT_HOST'; end if;
+
+  update public.stamps set approved = p_approve where id = p_stamp;
+
+  -- re-run blackout check for that card
+  if (
+    select count(*) from public.stamps
+    where card_id = st.card_id and approved
+  ) = 16 then
+    update public.players set blackout_at = now() where id = st.stamper_player_id;
+    update public.sessions
+       set status = 'finished', finished_at = coalesce(finished_at, now())
+     where id = st.session_id;
+  else
+    update public.players set blackout_at = null where id = st.stamper_player_id and blackout_at is not null;
+  end if;
+end $$;
+
 -- ---------- cleanup for free tier ----------
 create or replace function public.delete_old_sessions()
 returns int language plpgsql security definer as $$
@@ -323,6 +351,14 @@ create policy "prompts readable" on public.prompts for select using (true);
 create policy "sessions visible" on public.sessions for select using (true);
 create policy "anon creates session" on public.sessions for insert with check (auth.uid() = host_id);
 create policy "host updates own session" on public.sessions for update using (auth.uid() = host_id);
+
+-- ---------- HOST APPROVAL QUEUE ----------
+-- Pending stamps are invisible to players (approved=false) until the host approves.
+create policy "host sees all session stamps" on public.stamps
+  for select using (
+    exists (select 1 from public.sessions s
+            where s.id = stamps.session_id and s.host_id = auth.uid())
+  );
 
 create policy "players visible in session" on public.players for select using (true);
 -- player inserts/updates happen via SECURITY DEFINER RPCs only → no insert/update policies

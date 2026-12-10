@@ -1,0 +1,17 @@
+*.pyc
+__pycache__/
+dist/
+build/
+node_modules/
+.env
+.env.local
+.env.*.local
+!.env.example
+*.log
+*.tmp
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+*.zip
+*.tar.gz
