@@ -28,10 +28,6 @@ comfortably inside Supabase + Vercel free tiers for 70+ concurrent players.
 | Cleanup | `delete_old_sessions()` RPC to stay under free-tier storage |
 
 ## Repo layout
-The repo root is `/workspace`. The frontend lives in `app/` directly under the root —
-there is **no** extra `human-bingo/` subfolder. So from your home directory run
-`cd /workspace/app`; from the repo root just run `cd app`.
-
 ```
 supabase/migrations/001_schema.sql   # tables, RLS, triggers, RPCs — run once
 app/                                 # Vite + React frontend
