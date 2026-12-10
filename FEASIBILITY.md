@@ -45,9 +45,10 @@ Your schema (sessions, players, prompts, cards, stamps) is correct. Recommended 
    anyone hammering your REST endpoint directly (the public anon key is readable by
    everyone — assume they will).
 3. **Card generation as an RPC** (`generate_card(session_id, player_id)`): shuffle
-   server-side, guarantee the center is the free space, and store the card as
-   `uuid[]` (16 elements, index = position) rather than a JSON array — smaller,
-   indexable, and type-safe.
+   server-side and fill **all 16 squares with prompts — no free space** (a 4×4 grid
+   has no true center; even-indexed grids skip the free-square convention entirely).
+   Store the card as `uuid[]` (16 elements, index = position) rather than a JSON
+   array — smaller, indexable, and type-safe.
 
 ## 4. Security model — the part most clones get wrong
 
@@ -57,10 +58,20 @@ With RLS enabled and only the `anon` key exposed:
   and code is unique per session.
 - `stamps` insert: allowed if you own the card (`stamper_player_id` matches a player
   row you can prove ownership of — see below) and the target code exists in the session.
-- **Player identity problem:** a Player Code like `JANE22` is guessable/spoofable.
-  Minimal fix: on join, return a random `join_secret` stored on the player row;
-  stamps must include it (checked by an RPC `submit_stamp(p_code, secret, prompt_id)`).
-  Full fix: Supabase Auth anonymous sign-ins (supported, free) give each device a JWT.
+- **Player identity — solved by design:** each player gets *two* identifiers at join:
+  1. **Player identity** = a real auth session per device. Enable Supabase
+     **Anonymous Sign-Ins** (free tier supported); on join, call
+     `supabase.auth.signInAnonymously()`, then write the resulting `auth.uid()` onto
+     the `players` row (`auth_user_id uuid unique`). This is the tamper-proof credential.
+  2. **Player Code** (e.g., `JANE22`) = purely human-shareable — the thing you say
+     out loud and type into the stamp modal. It is *not* used for authentication.
+- RLS then becomes trivial and spoof-proof:
+  `stamps` insert policy checks `stamper_player_id` belongs to the calling
+  `auth.uid()`; `cards` select policy restricts rows to `player_id` owned by
+  `auth.uid()`. No secrets to leak or brute-force; if someone steals your code they
+  still can't post stamps from your card or read it.
+- Fallback (if you want zero auth setup): issue a random `join_secret` at join time
+  and require it in `submit_stamp(...)` — works, but anon sign-in is cleaner and free.
 - Rankings RPC (`get_prompt_rankings`) runs `SECURITY DEFINER` with `COUNT(*) GROUP BY
   stamped_player_code, prompt_id` — exactly as you described. Works fine; add
   `RETURN TABLE` with a top-N limit (e.g., top 5 per prompt) to keep payloads tiny.
@@ -81,9 +92,13 @@ With RLS enabled and only the `anon` key exposed:
 Don't trust the client's "I got bingo!" claim blindly — but you also don't need heavy
 logic. Two options:
 
-- **Auto:** RPC recomputes lines from `stamps` for that card (8 possible lines on a 4×4
-  with free center; trivially cheap). Called when client claims bingo; host view shows
-  verified winner. Recommended.
+- **Auto:** RPC recomputes lines from `stamps` for that card. On a full 4×4 with
+  **no free space** there are **10 winning lines** (4 rows + 4 columns + 2 diagonals),
+  each requiring all 4 squares stamped — trivially cheap to compute server-side.
+  Called when client claims bingo; host view shows verified winner. Recommended.
+  (Heads-up: no free space makes bingo *harder* than the NothingToLose-style
+  free-center variant, so games run longer. If pacing feels slow, either require
+  only 3-in-a-row on edges, or drop to a 3×3 grid with 8 prompts.)
 - **Manual toggle:** if `sessions.require_host_approval`, winner enters a pending state
   and the host taps confirm. Support both with one boolean column.
 
@@ -102,24 +117,26 @@ logic. Two options:
 | Risk | Severity | Mitigation |
 |---|---|---|
 | Free-tier project pauses mid-week before event | Low | Wake project 1 day before; health-check script |
-| Anon key abused (fake stamps) | Medium | `submit_stamp` RPC + join secret + rate-limit trigger |
+| Anon key abused (fake stamps) | Low→Med | Anonymous sign-in identity + `submit_stamp` RPC + rate-limit trigger |
 | >200 realtime connections (party grows) | Low | Fallback: poll `/rest/v1/stamps?...&limit=50` every 2s |
 | Code collisions (two JANE22) | Low | DB unique constraint + retry with suffix (JANE22-B) |
 | Vercel Hobby non-commercial clause | Situational | Switch host if monetized |
 
 ## Conclusion
 
-Every mechanic you listed — randomized 4×4 cards, code-based stamping, host approval,
-prompt rankings via `COUNT(*) GROUP BY`, realtime leaderboard, QR joining, TV mode —
+Every mechanic you listed — full 4×4 cards (16 prompts, no free space), code-based
+stamping backed by per-device anonymous auth identities, host approval, prompt rankings
+via `COUNT(*) GROUP BY`, realtime leaderboard, QR joining, TV mode —
 maps cleanly onto Supabase primitives (RLS + RPC + Realtime) and a static Vercel frontend.
 70 concurrent users is roughly **a third** of the free Realtime connection cap and two
-orders of magnitude below what the text-only data model stresses. The only genuinely
-under-specified pieces in your plan are **player authentication** (section 4) and
-**win verification** (section 6); resolve those and the architecture is sound.
+orders of magnitude below what the text-only data model stresses. With player identity
+handled via anonymous sign-ins (section 4), the remaining under-specified piece is
+**win verification pacing** (section 6); resolve that and the architecture is sound.
 
 ### Suggested build order
-1. Schema + RLS + RPCs (`generate_card`, `submit_stamp`, `get_prompt_rankings`, `check_bingo`)
-2. Join flow + card rendering (mobile)
+1. Schema + RLS + RPCs (`generate_card` filling all 16 squares, `submit_stamp`,
+   `get_prompt_rankings`, `check_bingo` over the 10 lines)
+2. Anonymous sign-in + join flow + card rendering (mobile)
 3. Stamping modal + realtime feed
 4. Host dashboard (pool editor, start/pause, approvals)
 5. TV display mode (QR, rankings, bingo alerts)
